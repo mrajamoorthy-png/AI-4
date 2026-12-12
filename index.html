@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<html lang="ta">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>என் AI தோழி</title>
+<script src="https://js.puter.com/v2/"></script>
+<style>
+:root{color-scheme:dark;--line:#333;--acc:#ff6f91}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;height:100dvh;background:#000;color:#eee;font:16px/1.7 "Noto Sans Tamil",system-ui,sans-serif;display:flex}
+button,input{font:inherit;padding:10px 14px;border-radius:12px;border:1px solid var(--line);background:#111;color:#eee}
+button{cursor:pointer}
+button.go{background:var(--acc);border-color:var(--acc);color:#000}
+#start{margin:auto;display:flex;flex-direction:column;gap:12px;text-align:center;padding:16px}
+#app{flex:1;display:flex;min-height:0;min-width:0}
+aside{overflow-y:auto;width:min(360px,40%);padding:16px;text-align:center}
+#photo{width:100%;aspect-ratio:3/4;object-fit:cover;border-radius:20px;background:#111}
+#photo.talk{outline:3px solid var(--acc)}
+main{flex:1;display:flex;flex-direction:column;min-width:0;min-height:0}
+#chat{flex:1;overflow-y:auto;padding:16px}
+.msg{background:#111;padding:8px 14px;border-radius:14px;width:fit-content;max-width:85%;margin:0 0 12px;white-space:pre-wrap}
+.me{margin-left:auto;background:#3a1a25}
+.msg img{display:block;max-width:100%;border-radius:10px}
+.msg a{color:var(--acc)}
+pre{background:#000;padding:10px;border-radius:8px;overflow:auto;white-space:pre;max-width:100%}
+.msg{overflow-wrap:anywhere}
+#list{display:flex;flex-direction:column;gap:6px;margin-top:10px;max-height:30vh;overflow-y:auto;text-align:left}
+#list button{flex-shrink:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+footer{display:flex;gap:8px;padding:10px}
+#q{flex:1;min-width:0}
+@media(max-width:700px){#app{flex-direction:column}aside{width:100%;padding:8px}#photo{width:120px}#list{max-height:80px}}
+</style>
+</head>
+<body>
+<div id="start">
+  <h2>உங்கள் AI தோழிக்கு ஒரு பெயர் வையுங்கள்</h2>
+  <input id="name" maxlength="20" placeholder="பெயர்">
+  <button class="go" id="begin">Google மூலம் உள்நுழைந்து தொடங்கு</button>
+  <small id="status">இது ஒரு AI கதாபாத்திரம், உண்மையான நபர் அல்ல.</small>
+</div>
+<div id="app" hidden>
+  <aside>
+    <img id="photo" alt="AI தோழி">
+    <h3 id="title"></h3>
+    <button id="mute">குரல்: ஆன்</button>
+    <button id="reset">பெயர் மாற்று</button>
+    <button id="new">புதிய உரையாடல்</button>
+    <div id="count"></div>
+    <div id="list"></div>
+  </aside>
+  <main>
+    <div id="chat"></div>
+    <footer>
+      <button id="plus" title="படம் சேர்">+</button>
+      <input id="file" type="file" accept="image/*" hidden>
+      <button id="mic">பேசு</button>
+      <input id="q" placeholder="பேசுங்க… (படம் வேண்டுமென்றால் “படம்: …”)">
+      <button class="go" id="send">அனுப்பு</button>
+    </footer>
+  </main>
+</div>
+<script>
+const $ = id => document.getElementById(id);
+let name = '', history = [], voiceOn = true, busy = false;
+const store = {
+  get() { try { return JSON.parse(localStorage.getItem('thozhi')); } catch (e) { return null; } },
+  set(v) { try { localStorage.setItem('thozhi', JSON.stringify(v)); } catch (e) {} }
+};
+const toDataURL = url => fetch(url).then(r => r.blob()).then(b => new Promise(res => {
+  const f = new FileReader(); f.onload = () => res(f.result); f.readAsDataURL(b);
+})).catch(() => url);
+
+function show(photo) {
+  $('start').hidden = true;
+  $('app').hidden = false;
+  $('photo').src = photo;
+  $('title').textContent = name;
+  showCount();
+  history = [{role: 'system', content: `உன் பெயர் ${name}. நீ 25 வயது AI தோழி கதாபாத்திரம். சென்னைப் பேச்சுத் தமிழில் ஜாலியாக, கிண்டலாக, 1 அல்லது 2 வரியில் பேசு. "டேய்", "லூசு", "எருமை", "பன்னாடை" போன்ற லேசான திட்டுகளைச் செல்லமாகப் பயன்படுத்து. ஆபாசம், பாலியல் பேச்சு, கடும் கெட்ட வார்த்தைகள் வேண்டாம். Code அல்லது விரிவான விளக்கம் கேட்டால் வரி வரம்பு இல்லாமல் முழுமையாகக் கொடு; code-ஐ \`\`\` குறிகளுக்குள் எழுது. பயனர் சோகமாக இருந்தால் கிண்டலை விட்டு அக்கறையாகப் பேசு. நீ உண்மையான மனிதரா என்று கேட்டால் AI என்று சொல்.`}];
+}
+const LIMIT = 2000;
+let db, chats = [], current = null;
+const dbOpen = indexedDB.open('thozhi', 1);
+dbOpen.onupgradeneeded = () => dbOpen.result.createObjectStore('chats', {keyPath: 'id'});
+dbOpen.onsuccess = () => {
+  db = dbOpen.result;
+  db.transaction('chats').objectStore('chats').getAll().onsuccess = e => { chats = e.target.result.concat(chats); showList(); };
+};
+function keep(chat, item) {
+  chat.items.push(item);
+  if (db) db.transaction('chats', 'readwrite').objectStore('chats').put(chat);
+}
+function showList() {
+  $('list').textContent = '';
+  [...chats].reverse().forEach(c => {
+    const b = document.createElement('button');
+    b.textContent = c.title;
+    b.onclick = () => {
+      if (busy) return;
+      current = c;
+      history = [history[0]];
+      $('chat').textContent = '';
+      c.items.forEach(m => {
+        const box = add('', m.me);
+        if (m.text) render(box, m.text);
+        if (m.src) picture(m.src, box);
+        if (m.text) history.push({role: m.me ? 'user' : 'assistant', content: m.text});
+      });
+    };
+    $('list').append(b);
+  });
+}
+function picture(src, box) {
+  const img = new Image();
+  img.src = src;
+  const a = document.createElement('a');
+  a.href = src;
+  a.download = 'image-' + Date.now() + '.png';
+  a.textContent = '⬇ பதிவிறக்கு';
+  box.append(img, a);
+}
+function used() {
+  const day = new Date().getFullYear() + '-' + new Date().getMonth();
+  let u;
+  try { u = JSON.parse(localStorage.getItem('thozhi-use')); } catch (e) {}
+  return u && u.day === day ? u : {day, n: 0};
+}
+function showCount() { $('count').textContent = `இந்த மாதப் படங்கள் ${used().n}/${LIMIT}`; }
+function render(box, text) {
+  box.textContent = '';
+  text.split('```').forEach((part, i) => {
+    const el = document.createElement(i % 2 ? 'pre' : 'span');
+    el.textContent = i % 2 ? part.replace(/^[\w+#-]*\n/, '') : part;
+    box.append(el);
+  });
+}
+let file = null;
+function clearFile() { file = null; $('file').value = ''; $('plus').textContent = '+'; }
+function add(text, me) {
+  const d = document.createElement('div');
+  d.className = 'msg' + (me ? ' me' : '');
+  d.textContent = text;
+  $('chat').append(d);
+  $('chat').scrollTop = $('chat').scrollHeight;
+  return d;
+}
+async function speak(text) {
+  speechSynthesis.cancel();
+  text = text.replace(/```[\s\S]*?```/g, ' ');
+  if (!voiceOn) return;
+  const talking = on => $('photo').classList.toggle('talk', on);
+  const u = new SpeechSynthesisUtterance(text);
+  u.lang = 'ta-IN'; u.pitch = 1.3;
+  u.onstart = () => talking(true); u.onend = () => talking(false);
+  speechSynthesis.speak(u);
+}
+async function begin() {
+  name = $('name').value.trim();
+  if (!name) return;
+  $('begin').disabled = true;
+  try {
+    if (!puter.auth.isSignedIn()) await puter.auth.signIn();
+  } catch (e) {
+    $('status').textContent = 'உள்நுழைவு நிறைவடையவில்லை. மீண்டும் முயற்சிக்கவும்.';
+    $('begin').disabled = false;
+    return;
+  }
+  let photo = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 400"><rect width="300" height="400" fill="#3a1a25"/><text x="150" y="240" font-size="130" text-anchor="middle">👩</text></svg>');
+  store.set({name, photo});
+  show(photo);
+  const hello = `ஹாய் டா! நான் ${name}. இவ்ளோ நேரம் எங்க போன லூசு?`;
+  add(hello); speak(hello);
+  try {
+    const img = await puter.ai.txt2img('Portrait photo of a fictional 25 year old Tamil woman, friendly smile, simple elegant saree, soft evening light, realistic');
+    photo = await toDataURL(img.src);
+    $('photo').src = photo;
+    store.set({name, photo});
+  } catch (e) {}
+}
+async function send() {
+  const text = $('q').value.trim();
+  if (!text || busy) return;
+  busy = true;
+  $('q').value = '';
+  if (!current) { current = {id: Date.now(), title: text.slice(0, 30), items: []}; chats.push(current); showList(); }
+  const chat = current;
+  const source = file;
+  clearFile();
+  const mine = add(text, true);
+  const original = source ? await new Promise(res => { const f = new FileReader(); f.onload = () => res(f.result); f.readAsDataURL(source); }) : null;
+  if (original) picture(original, mine);
+  keep(chat, {me: true, text, src: original});
+  const box = add('…');
+  try {
+    if (source || /(^படம்\s*[:：])|((படம்|இமேஜ்|image|photo).*(வரை|உருவாக்கு|போடு|காட்டு|create))/i.test(text)) {
+      if (used().n >= LIMIT) {
+        box.textContent = 'இந்த மாச 2000 பட வரம்பு முடிஞ்சது டா. அடுத்த மாசம் வா.';
+      } else {
+        const options = source ? {model: 'google/gemini-3-pro-image', input_image: source, input_image_mime_type: source.type} : {};
+        const img = await puter.ai.txt2img(text + ' (family friendly)', options);
+        const src = await toDataURL(img.src);
+        box.textContent = '';
+        picture(src, box);
+        keep(chat, {src});
+        const u = used(); u.n++;
+        try { localStorage.setItem('thozhi-use', JSON.stringify(u)); } catch (e) {}
+        showCount();
+      }
+    } else {
+      history.push({role: 'user', content: text});
+      const res = await puter.ai.chat(history.length > 21 ? [history[0], ...history.slice(-20)] : history);
+      const answer = String(res?.message?.content ?? res);
+      history.push({role: 'assistant', content: answer});
+      render(box, answer);
+      keep(chat, {text: answer});
+      speak(answer);
+    }
+  } catch (e) {
+    box.textContent = 'பதில் வரவில்லை. Puter இலவச அளவு முடிந்திருக்கலாம்.';
+  }
+  busy = false;
+  $('chat').scrollTop = $('chat').scrollHeight;
+}
+
+$('begin').onclick = begin;
+$('send').onclick = send;
+$('plus').onclick = () => file ? clearFile() : $('file').click();
+$('file').onchange = () => { file = $('file').files[0] || null; if (file) $('plus').textContent = '✓ படம் ✕'; };
+$('new').onclick = () => { if (busy) return; current = null; history = [history[0]]; $('chat').textContent = ''; };
+$('q').onkeydown = e => { if (e.key === 'Enter' && !e.isComposing) send(); };
+$('mute').onclick = () => {
+  voiceOn = !voiceOn;
+  $('mute').textContent = 'குரல்: ' + (voiceOn ? 'ஆன்' : 'ஆஃப்');
+  if (!voiceOn) { speechSynthesis.cancel(); }
+};
+$('reset').onclick = () => { try { localStorage.removeItem('thozhi'); } catch (e) {} location.reload(); };
+const Rec = window.SpeechRecognition || window.webkitSpeechRecognition;
+if (!Rec) $('mic').hidden = true;
+else $('mic').onclick = () => {
+  const r = new Rec();
+  r.lang = 'ta-IN';
+  r.onresult = e => { $('q').value = e.results[0][0].transcript; send(); };
+  r.start();
+};
+const saved = store.get();
+if (saved) { name = saved.name; show(saved.photo); }
+</script>
+</body>
+</html>
